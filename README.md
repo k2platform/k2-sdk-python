@@ -80,7 +80,7 @@ No CLI is needed for any of this: the SDK is the generator.
 ```json
 {
   "_k2": { "org": "acme", "app": "billing", "env": "prod",
-           "managed": true, "fetchedAt": "2026-08-03T18:04:11Z", "sdk": "python/1.2.0" },
+           "managed": true, "fetchedAt": "2026-08-03T18:04:11Z", "sdk": "python/1.3.0" },
   "properties": { "db.url": "postgresql://localhost:5432/billing", "db.pool": 20 }
 }
 ```

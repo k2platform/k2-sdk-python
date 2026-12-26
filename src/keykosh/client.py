@@ -12,6 +12,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable, Optional, Union
 
+from ._http import REDIRECT_CODES, urlopen
 from .config_store import K2ConfigStore, human_age, parse_duration
 from .configuration import K2Configuration
 from .errors import K2Error, K2ErrorCode
@@ -19,7 +20,7 @@ from .kms_decrypt import kms_decrypt
 from .stream import ConfigStream
 from .sts_signer import aws_sts_signer
 
-SDK_VERSION = "python/1.2.0"
+SDK_VERSION = "python/1.3.0"
 DEFAULT_CACHE_TTL_SECONDS = 300.0
 
 
@@ -555,7 +556,7 @@ class K2Client:
     def _request(self, req: urllib.request.Request) -> Any:
         url = req.full_url
         try:
-            with urllib.request.urlopen(req, timeout=self.request_timeout) as resp:  # noqa: S310
+            with urlopen(req, timeout=self.request_timeout) as resp:
                 payload = resp.read().decode("utf-8")
         except urllib.error.HTTPError as e:
             raise self._http_error(url, e) from e
@@ -598,6 +599,14 @@ class K2Client:
                 "The token may be revoked, expired, or scoped to a different app or "
                 "environment.\n"
                 "The offline file was NOT used — an auth failure is not an outage.",
+                code,
+            )
+        if code in REDIRECT_CODES:
+            return K2Error(
+                K2ErrorCode.REQUEST_FAILED,
+                f"K2: {url} returned a redirect ({code}) that was not followed, because it would "
+                "have sent the token to a different host or over plain http.\n"
+                "Set the base URL to the platform's final address.",
                 code,
             )
         if code == 404:

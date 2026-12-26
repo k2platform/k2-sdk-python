@@ -26,6 +26,8 @@ import urllib.error
 import urllib.request
 from typing import Callable, Optional
 
+from ._http import urlopen
+
 _BACKOFF_MIN_SECONDS = 1.0
 _BACKOFF_MAX_SECONDS = 30.0
 
@@ -108,8 +110,7 @@ class ConfigStream:
         # Built per attempt: resolves the credential (an STS envelope must be freshly signed)
         # and yields the method/headers/body that carry it.
         request = self._request_factory()
-        # noqa: S310 — the URL is the caller's own platform, never a vendor host
-        return urllib.request.urlopen(request, timeout=_READ_TIMEOUT_SECONDS)  # noqa: S310
+        return urlopen(request, timeout=_READ_TIMEOUT_SECONDS)
 
     def _read_events(self, response) -> None:
         """Consume the ``text/event-stream`` framing, dispatching each ``config.changed``."""

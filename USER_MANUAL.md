@@ -343,7 +343,7 @@ One plaintext file per environment, serving both personas from §0:
     "env": "prod",
     "managed": true,
     "fetchedAt": "2026-08-03T18:04:11Z",
-    "sdk": "python/1.2.0"
+    "sdk": "python/1.3.0"
   },
   "properties": {
     "db.url": "postgresql://localhost:5432/billing",
