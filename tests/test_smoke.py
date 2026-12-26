@@ -515,11 +515,28 @@ def test_org_app_path_and_token_enc():
 
 class _StsHandler(BaseHTTPRequestHandler):
     captured = {}
+    streams = []
+    lock = threading.Lock()
 
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length", 0))
+        payload = self.rfile.read(length).decode()
+        if self.path.endswith("/stream"):
+            _StsHandler.captured["stream_path"] = self.path
+            _StsHandler.captured["stream_body"] = payload
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(b": connected\n\n")
+            self.wfile.flush()
+            with _StsHandler.lock:
+                _StsHandler.streams.append(self.wfile)
+            while not getattr(self.server, "_stopping", False):
+                time.sleep(0.02)
+            return
         _StsHandler.captured["path"] = self.path
-        _StsHandler.captured["body"] = self.rfile.read(length).decode()
+        _StsHandler.captured["body"] = payload
         body = json.dumps({"organization": "acme", "application": "billing",
                            "environment": "prod", "properties": {"db": "x"}}).encode()
         self.send_response(200)
@@ -530,6 +547,16 @@ class _StsHandler(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+    @classmethod
+    def push(cls, event):
+        with cls.lock:
+            for w in list(cls.streams):
+                try:
+                    w.write(f"event: config.changed\ndata: {json.dumps(event)}\n\n".encode())
+                    w.flush()
+                except OSError:
+                    cls.streams.remove(w)
 
 
 def test_sts_posts_signed_envelope_and_gets_an_offline_file():
@@ -553,6 +580,57 @@ def test_sts_posts_signed_envelope_and_gets_an_offline_file():
             no_app = K2Client(base_url=base, sts_signer=signer, config_dir=d, logger=QUIET)
             assert "K2_APP" in str(_raises(lambda: no_app.get_configuration("prod")))
     finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_sts_hot_reload_streams_over_the_sts_path():
+    """Before /api/config/sts/**/stream existed the SDK addressed the token path with a null
+    token, so every STS client silently degraded to polling."""
+    _StsHandler.captured = {}
+    _StsHandler.streams = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _StsHandler)
+    server._stopping = False
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    signings = []
+
+    def signer():
+        signings.append(1)
+        return {
+            "url": "https://sts.us-east-1.amazonaws.com/",
+            "headers": {"Authorization": ["AWS4-HMAC-SHA256 ..."]},
+            "body": "Action=GetCallerIdentity&Version=2011-06-15",
+        }
+
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            client = K2Client(base_url=base, app="billing", sts_signer=signer,
+                              config_dir=d, logger=QUIET)
+            updates = []
+            unsubscribe = client.watch("prod", updates.append)
+            for _ in range(200):
+                if _StsHandler.streams:
+                    break
+                time.sleep(0.02)
+            assert _StsHandler.streams, "STS watch() must open a stream"
+            assert _StsHandler.captured["stream_path"] == "/api/config/sts/billing/prod/stream"
+            assert "GetCallerIdentity" in _StsHandler.captured["stream_body"], (
+                "the connect carries its own signed envelope"
+            )
+
+            _StsHandler.push({"changedProperties": ["db"]})
+            for _ in range(200):
+                if updates:
+                    break
+                time.sleep(0.02)
+            assert updates, "pushed event did not reach the handler"
+            # One signature for the connect, one for the re-fetch: never reused, which is what
+            # keeps a reconnect inside SigV4's freshness window.
+            assert len(signings) >= 2, f"expected a fresh envelope per request, got {len(signings)}"
+            unsubscribe()
+    finally:
+        server._stopping = True
         server.shutdown()
         server.server_close()
 

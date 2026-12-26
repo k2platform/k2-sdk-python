@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Hot reload over an AWS STS workload identity.** `watch()` now subscribes to
+  `POST /api/config/sts/{app}/{env}/stream` when the client authenticates with an STS identity.
+  Previously it addressed the token-only stream path with no token, so every STS client logged
+  `change stream unavailable (HTTP 401)` and silently degraded to polling at the cache TTL —
+  5 minutes by default. Against a platform that predates the endpoint the SDK still degrades to
+  polling, exactly as before.
+
+### Changed
+
+- The stream connect request is built **per connection attempt** rather than once, so every
+  reconnect carries a newly signed `sts:GetCallerIdentity` envelope. A SigV4 signature is only
+  minutes-fresh; reusing one would make reconnects fail after a few minutes of downtime.
+- `hot_reload=True` combined with `offline=True` now warns at construction instead of being
+  silently ignored until `watch()` is called. Offline still wins — there is no server to subscribe
+  to — and it stays a warning rather than an error because nothing is lost.
+
 ## [1.2.0] - 2026-08-12
 
 Cross-SDK parity: `K2_TOKEN_FILE` now works in all three K2 SDKs with identical semantics.

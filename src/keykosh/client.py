@@ -97,6 +97,16 @@ class K2Client:
                 "Set K2_OFFLINE=true (file is the source of truth) or K2_OFFLINE_CACHE=false "
                 "(server only, nothing on disk), not both.",
             )
+        # Offline + an explicit hot_reload=True is impossible to honour rather than ambiguous —
+        # there is no server to subscribe to, so offline wins. That makes it a WARN, not the
+        # INVALID_MODE above: nothing is lost, and raising would break the ordinary case of a
+        # fleet-wide K2_HOT_RELOAD=true with one deployment flipped offline. Said here rather
+        # than inside watch(), which an app that only reads config never calls.
+        if self.offline and hot_reload is True:
+            self._log(
+                "K2: K2_HOT_RELOAD=true is ignored in offline mode (K2_OFFLINE=true) — the "
+                "local file is the only source, so there is no change stream to subscribe to."
+            )
 
         self.sts_signer: Optional[Callable[[], dict[str, Any]]] = sts_signer or (
             aws_sts_signer if sts else None
@@ -351,8 +361,7 @@ class K2Client:
             start_polling("hot_reload disabled")
         else:
             stream[0] = ConfigStream(
-                url=self.base_url + self._stream_path(environment),
-                token=self._resolve_token,
+                request=lambda: self._stream_request(environment),
                 on_event=refresh,
                 on_unavailable=start_polling,
                 on_retry=lambda delay: self._log(
@@ -479,9 +488,33 @@ class K2Client:
         return f"/api/config/token/{_enc(environment)}/current"
 
     def _stream_path(self, environment: str) -> str:
+        if self.sts_signer is not None:
+            return (
+                f"/api/config/sts/{_enc(self._require_app_for_sts())}/{_enc(environment)}/stream"
+            )
         if self.application:
             return f"/api/config/token/{_enc(self.application)}/{_enc(environment)}/stream"
         return f"/api/config/token/{_enc(environment)}/stream"
+
+    def _stream_request(self, environment: str) -> urllib.request.Request:
+        """The connect request for ``watch()``, rebuilt on every attempt.
+
+        Token auth is a header; STS auth is a freshly signed envelope POSTed as the body,
+        because a SigV4 signature is only minutes-fresh and every reconnect needs a new one.
+        """
+        url = self.base_url + self._stream_path(environment)
+        if self.sts_signer is not None:
+            data = json.dumps(self.sts_signer()).encode("utf-8")
+            request = urllib.request.Request(url, data=data, method="POST")
+            request.add_header("Content-Type", "application/json")
+        else:
+            token = self._resolve_token()
+            request = urllib.request.Request(url, method="GET")
+            request.add_header("Authorization", f"Bearer {token}")
+            request.add_header("X-API-Token", token)
+        request.add_header("Accept", "text/event-stream")
+        request.add_header("Cache-Control", "no-cache")
+        return request
 
     def _property_path(self, environment: str, key: str) -> str:
         if self.application:

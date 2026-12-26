@@ -1,6 +1,7 @@
 """Server-Sent Events reader for the config change stream.
 
-``GET /api/config/token/**/stream`` (OFFLINE_AND_HOTRELOAD_DESIGN.md §4).
+``/api/config/token/**/stream`` and ``/api/config/sts/**/stream``
+(OFFLINE_AND_HOTRELOAD_DESIGN.md §4).
 
 SSE over ``urllib`` rather than a STOMP/WebSocket client: a WS client would take the Python
 SDK from one dependency to two. SSE needs nothing beyond the standard library, works through
@@ -8,6 +9,10 @@ ALBs and proxies, and auto-reconnect is part of the protocol.
 
 The stream carries a *signal*, not values — the caller re-fetches ``/current`` on each event.
 A reconnect therefore self-heals a client that missed events while disconnected.
+
+The request is built per connection attempt rather than once. A bearer token barely needs
+that, but an STS envelope does: a SigV4 signature is minutes-fresh, so every reconnect must
+carry a newly signed one.
 """
 
 from __future__ import annotations
@@ -39,14 +44,12 @@ class ConfigStream:
 
     def __init__(
         self,
-        url: str,
-        token: Callable[[], str],
+        request: Callable[[], urllib.request.Request],
         on_event: Callable[[dict], None],
         on_unavailable: Callable[[str], None],
         on_retry: Optional[Callable[[float], None]] = None,
     ) -> None:
-        self._url = url
-        self._token = token
+        self._request_factory = request
         self._on_event = on_event
         self._on_unavailable = on_unavailable
         self._on_retry = on_retry
@@ -102,12 +105,9 @@ class ConfigStream:
             attempt = self._backoff(attempt)
 
     def _connect(self):
-        token = self._token()
-        request = urllib.request.Request(self._url, method="GET")
-        request.add_header("Authorization", f"Bearer {token}")
-        request.add_header("X-API-Token", token)
-        request.add_header("Accept", "text/event-stream")
-        request.add_header("Cache-Control", "no-cache")
+        # Built per attempt: resolves the credential (an STS envelope must be freshly signed)
+        # and yields the method/headers/body that carry it.
+        request = self._request_factory()
         # noqa: S310 — the URL is the caller's own platform, never a vendor host
         return urllib.request.urlopen(request, timeout=_READ_TIMEOUT_SECONDS)  # noqa: S310
 
